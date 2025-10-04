@@ -12,7 +12,6 @@
   let points = $state(100);
   let maxLength = $state(4000);
   let chartData = $state<{ date: Date; value: number }[]>([]);
-  // let chartData = $state.raw<{ date: Date; value: number }[]>([]);
 
   function generateDataPoint(
     referenceDate: Date,
@@ -62,14 +61,14 @@
 
       nextDate = new Date(nextDate.getTime() + points * 24 * 60 * 60 * 1000);
     },
-    // svelte-ignore state_referenced_locally
-    delay: points,
+    // // svelte-ignore state_referenced_locally
+    delay: 1000,
     disabled: true,
   });
 
-  $effect(() => {
-    timer.delay = points;
-  });
+  // $effect(() => {
+  //   timer.delay = points;
+  // });
 
   function loadRandomData() {
     const latestDate =
@@ -130,7 +129,14 @@
 
   <div class="h-[500px] p-4 border rounded-sm">
     {#if show && chartData.length}
-      <LineChart x="date" y="value" data={chartData} {renderContext} brush />
+      <LineChart
+        x="date"
+        y="value"
+        data={chartData}
+        {renderContext}
+        brush
+        props={{xAxis: {motion: motion ? "tween": "none"}, spline: {draw: motion}}}
+      />
     {/if}
   </div>
 
