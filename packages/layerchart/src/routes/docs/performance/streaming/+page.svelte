@@ -9,8 +9,8 @@
   let motion = $state(true);
   let show = $state(true);
 
-  let points = $state(100);
-  let maxLength = $state(4000);
+  let points = $state(10);
+  let maxLength = $state(40);
   let chartData = $state<{ date: Date; value: number }[]>([]);
 
   function generateDataPoint(
@@ -78,8 +78,10 @@
     let nextDate = new Date(latestDate.getTime() + 24 * 60 * 60 * 1000); // Start from the next day
     const newPoints = generateDataPoints(points, nextDate, 1, [0, 100]);
 
-    // mutate in place
-    chartData.splice(0, Math.max(0, chartData.length + newPoints.length - maxLength));
+    // For streaming: always remove old points when adding new ones
+    // This ensures the domain shifts and triggers the streaming animation
+    const pointsToRemove = Math.min(points, chartData.length);
+    chartData.splice(0, pointsToRemove);
     chartData.push(...newPoints);
     chartData = chartData;
   }
@@ -135,7 +137,8 @@
         data={chartData}
         {renderContext}
         brush
-        props={{xAxis: {motion: motion ? "tween": "none"}, spline: {draw: motion}}}
+        streaming={motion ? { duration: 1000 } : false}
+        props={{xAxis: {motion: motion ? "tween": "none"}}}
       />
     {/if}
   </div>

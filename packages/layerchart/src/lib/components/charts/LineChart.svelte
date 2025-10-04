@@ -50,6 +50,16 @@
      */
     orientation?: 'vertical' | 'horizontal';
 
+    /**
+     * Enable streaming mode for smooth horizontal scrolling when data shifts.
+     * When enabled, lines will slide horizontally as new points are added
+     * and old points are removed, instead of vertically morphing.
+     *
+     * Works best with time-series data that shifts left as new points arrive.
+     * Can be a boolean or an object with duration (in ms) for the slide animation.
+     */
+    streaming?: boolean | { duration?: number };
+
     props?: LineChartPropsObjProp;
 
     spline?: SimplifiedChartSnippet<
@@ -114,6 +124,7 @@
     yScale,
     radial = false,
     orientation = 'horizontal',
+    streaming = false,
     series: seriesProp,
     seriesLayout = 'overlap',
     axis = true,
@@ -178,6 +189,7 @@
       x: isVertical ? (s.value ?? (s.data ? undefined : s.key)) : undefined,
       y: !isVertical ? (s.value ?? (s.data ? undefined : s.key)) : undefined,
       stroke: s.color,
+      streaming,
       opacity:
         // Checking `visibleSeries.length <= 1` fixes re-animated tweened areas on hover
         seriesState.visibleSeries.length <= 1 || seriesState.isHighlighted(s.key, true) ? 1 : 0.1,

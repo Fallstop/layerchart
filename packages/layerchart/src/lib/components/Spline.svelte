@@ -46,6 +46,16 @@
     draw?: boolean | Parameters<typeof _drawTransition>[1];
 
     /**
+     * Enable streaming mode for smooth horizontal scrolling when data shifts.
+     * When enabled, the path will slide horizontally as new points are added
+     * and old points are removed, instead of vertically morphing.
+     *
+     * Works best with time-series data that shifts left as new points arrive.
+     * Can be a boolean or an object with duration (in ms) for the slide animation.
+     */
+    streaming?: boolean | { duration?: number };
+
+    /**
      * Curve of spline drawn. Imported via d3-shape.
      *
      * @example
@@ -116,6 +126,7 @@
   import { draw as _drawTransition } from 'svelte/transition';
   import { cubicInOut } from 'svelte/easing';
   import { merge } from 'lodash-es';
+  import { untrack } from 'svelte';
 
   import { line as d3Line, lineRadial } from 'd3-shape';
   import { interpolatePath } from 'd3-interpolate-path';
@@ -144,6 +155,7 @@
     y,
     motion,
     draw,
+    streaming = false,
     curve,
     defined,
     fill,
@@ -161,6 +173,11 @@
     pathRef: pathRefProp = $bindable(),
     ...restProps
   }: SplineProps = $props();
+
+  const streamingEnabled = $derived(!!streaming);
+  const streamingDuration = $derived(
+    typeof streaming === 'object' && streaming.duration ? streaming.duration : 300
+  );
 
   let pathRef = $state<SVGPathElement>();
 
@@ -211,6 +228,9 @@
       }
     : undefined;
 
+  // In streaming mode, disable tweening to prevent vertical morphing
+  const effectiveTweenedOptions = $derived(streamingEnabled ? undefined : tweenedOptions);
+
   /** Provide initial `0` horizontal baseline and initially hide/untrack scale changes so not reactive (only set on initial mount) */
   function defaultPathData() {
     if (!tweenedOptions) {
@@ -256,6 +276,192 @@
 
   const tweenedState = createMotion(defaultPathData(), () => d, tweenedOptions);
 
+  // Track path states for streaming animations
+  let currentPath = $state('');
+  let previousPath = $state<string | undefined>();
+  let outgoingPath = $state<string | undefined>();
+  let incomingOffset = $state(0);
+  let outgoingOffset = $state(0);
+  let incomingTransition = $state(false);
+  let outgoingTransition = $state(false);
+  let isAnimating = $state(false);
+  let cleanupTimeout: number | undefined;
+
+  // Override tweened state in streaming mode to use managed streaming paths
+  const pathToRender = $derived(streamingEnabled ? currentPath || d : tweenedState.current);
+  const outgoingPathToRender = $derived(streamingEnabled ? outgoingPath : undefined);
+
+  // Keep the latest path values in sync with streaming state
+  $effect(() => {
+    const nextPath = d ?? '';
+
+    if (!streamingEnabled) {
+      currentPath = nextPath;
+      previousPath = nextPath;
+      outgoingPath = undefined;
+      incomingOffset = 0;
+      outgoingOffset = 0;
+      incomingTransition = false;
+      outgoingTransition = false;
+      isAnimating = false;
+      if (cleanupTimeout !== undefined) {
+        if (typeof window !== 'undefined') {
+          window.clearTimeout(cleanupTimeout);
+        }
+        cleanupTimeout = undefined;
+      }
+      return;
+    }
+
+    if (currentPath === '') {
+      currentPath = nextPath;
+      previousPath = nextPath;
+      return;
+    }
+
+    if (nextPath !== currentPath) {
+      previousPath = currentPath;
+      currentPath = nextPath;
+    }
+  });
+
+  // Streaming animation state
+  let prevDomainValue: any;
+  let animationFrameId: number | undefined;
+
+  // Debug logging for streaming offsets
+  $effect(() => {
+    if (streamingEnabled && isAnimating) {
+      console.log('[Streaming] Offsets -> incoming:', incomingOffset, 'outgoing:', outgoingOffset);
+    }
+  });
+
+  // Watch for domain changes and trigger animation
+  $effect(() => {
+    if (!streamingEnabled) {
+      untrack(() => {
+        prevDomainValue = undefined;
+        incomingOffset = 0;
+        outgoingOffset = 0;
+        incomingTransition = false;
+        outgoingTransition = false;
+        outgoingPath = undefined;
+        isAnimating = false;
+        if (animationFrameId !== undefined) {
+          cancelAnimationFrame(animationFrameId);
+          animationFrameId = undefined;
+        }
+        if (cleanupTimeout !== undefined) {
+          if (typeof window !== 'undefined') {
+            window.clearTimeout(cleanupTimeout);
+          }
+          cleanupTimeout = undefined;
+        }
+      });
+      return;
+    }
+
+    const domain = ctx.xScale.domain();
+    
+    // Only proceed if domain is valid
+    if (!domain || domain.length !== 2) {
+      console.log('[Streaming] Invalid domain:', domain);
+      return;
+    }
+
+    const domainStart = domain[0];
+    
+    // Check if domain has shifted
+    if (prevDomainValue !== undefined && prevDomainValue !== domainStart) {
+      const shift = ctx.xScale(domainStart) - ctx.xScale(prevDomainValue);
+
+      console.log('[Streaming] Domain shifted:', {
+        prevDomainValue,
+        domainStart,
+        shift,
+        streamingDuration,
+      });
+
+      if (Math.abs(shift) > 0.1 && currentPath) {
+        // Cancel any pending animation
+        if (animationFrameId !== undefined) {
+          cancelAnimationFrame(animationFrameId);
+          animationFrameId = undefined;
+        }
+        if (cleanupTimeout !== undefined) {
+          if (typeof window !== 'undefined') {
+            window.clearTimeout(cleanupTimeout);
+          }
+          cleanupTimeout = undefined;
+        }
+
+        // Prepare outgoing and incoming paths without transitions
+        untrack(() => {
+          outgoingPath = previousPath ?? currentPath;
+          incomingOffset = shift;
+          outgoingOffset = 0;
+          incomingTransition = false;
+          outgoingTransition = false;
+          isAnimating = true;
+        });
+
+        // Schedule animation to run over two frames for reliable transitions
+        animationFrameId = requestAnimationFrame(() => {
+          console.log('[Streaming] RAF 1 - enabling transitions');
+
+          untrack(() => {
+            incomingTransition = true;
+            outgoingTransition = !!outgoingPath;
+          });
+
+          animationFrameId = requestAnimationFrame(() => {
+            console.log('[Streaming] RAF 2 - animating offsets');
+
+            untrack(() => {
+              incomingOffset = 0;
+              outgoingOffset = -shift;
+            });
+
+            if (typeof window !== 'undefined') {
+              const duration = streamingDuration;
+              cleanupTimeout = window.setTimeout(() => {
+                untrack(() => {
+                  outgoingPath = undefined;
+                  outgoingOffset = 0;
+                  incomingTransition = false;
+                  outgoingTransition = false;
+                  isAnimating = false;
+                });
+                cleanupTimeout = undefined;
+              }, duration);
+            } else {
+              untrack(() => {
+                outgoingPath = undefined;
+                outgoingOffset = 0;
+                incomingTransition = false;
+                outgoingTransition = false;
+                isAnimating = false;
+              });
+            }
+
+            animationFrameId = undefined;
+          });
+        });
+
+        untrack(() => {
+          prevDomainValue = domainStart;
+        });
+
+        return; // Early return to avoid updating prevDomainValue again
+      }
+    }
+    
+    // Update previous value (untrack to avoid triggering effect)
+    untrack(() => {
+      prevDomainValue = domainStart;
+    });
+  });
+
   const drawTransition = $derived(draw ? _drawTransition : () => ({}));
 
   let key = $state(Symbol());
@@ -268,7 +474,7 @@
   ) {
     renderPathData(
       ctx,
-      tweenedState.current,
+      pathToRender,
       styleOverrides
         ? merge({ styles: { strokeWidth } }, styleOverrides)
         : {
@@ -303,7 +509,7 @@
         strokeWidth,
         opacity,
         className,
-        tweenedState.current,
+        pathToRender,
       ],
     });
   }
@@ -349,8 +555,8 @@
   });
 
   $effect(() => {
-    if (!draw) return;
-    // Anytime the path data changes, redraw
+    if (!draw || streamingEnabled) return;
+    // Anytime the path data changes, redraw (but not in streaming mode)
     [pathData, data, ctx.data];
     key = Symbol();
   });
@@ -358,8 +564,28 @@
 
 {#if renderCtx === 'svg'}
   {#key key}
+    {#if streamingEnabled && outgoingPathToRender}
+      <path
+        d={outgoingPathToRender}
+        {...restProps}
+        class={cls('lc-spline-path lc-spline-path--outgoing', className)}
+        {fill}
+        fill-opacity={fillOpacity}
+        {stroke}
+        stroke-width={strokeWidth}
+        {opacity}
+        marker-start={markerStartId ? `url(#${markerStartId})` : undefined}
+        marker-mid={markerMidId ? `url(#${markerMidId})` : undefined}
+        marker-end={markerEndId ? `url(#${markerEndId})` : undefined}
+        aria-hidden="true"
+        tabindex="-1"
+        pointer-events="none"
+        style:transform={`translateX(${outgoingOffset}px)`}
+        style:transition={outgoingTransition ? `transform ${streamingDuration}ms ease-out` : undefined}
+      />
+    {/if}
     <path
-      d={tweenedState.current}
+      d={pathToRender}
       {...restProps}
       class={cls('lc-spline-path', className)}
       {fill}
@@ -372,6 +598,8 @@
       marker-end={markerEndId ? `url(#${markerEndId})` : undefined}
       in:drawTransition|global={typeof draw === 'object' ? draw : undefined}
       bind:this={pathRef}
+      style:transform={streamingEnabled ? `translateX(${incomingOffset}px)` : undefined}
+      style:transition={streamingEnabled && incomingTransition ? `transform ${streamingDuration}ms ease-out` : undefined}
     />
     <MarkerWrapper id={markerStartId} marker={markerStart} />
     <MarkerWrapper id={markerMidId} marker={markerMid} />
